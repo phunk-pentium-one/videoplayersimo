@@ -3,13 +3,14 @@ package com.example.simoeror
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.widget.MediaController
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -52,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,11 +65,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.simoeror.ui.theme.SimoerorTheme
 import java.util.Locale
@@ -90,7 +92,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Model Data untuk Folder Video
+ * Model Data Folder
  */
 data class VideoFolder(
     val id: String,
@@ -100,7 +102,7 @@ data class VideoFolder(
 )
 
 /**
- * Model Data untuk File Video di dalam Folder
+ * Model Data Video
  */
 data class VideoItem(
     val id: Long,
@@ -110,9 +112,6 @@ data class VideoItem(
     val contentUri: Uri
 )
 
-/**
- * Format durasi milidetik menjadi mm:ss
- */
 fun formatDuration(ms: Long): String {
     val totalSeconds = ms / 1000
     val minutes = totalSeconds / 60
@@ -120,16 +119,13 @@ fun formatDuration(ms: Long): String {
     return String.format(Locale.US, "%02d:%02d", minutes, seconds)
 }
 
-/**
- * Format ukuran file byte menjadi MB
- */
 fun formatFileSize(bytes: Long): String {
     val mb = bytes / (1024.0 * 1024.0)
     return String.format(Locale.US, "%.1f MB", mb)
 }
 
 /**
- * Memindai daftar folder video dari HP
+ * Ambil daftar folder video dari HP
  */
 fun queryDeviceVideoFolders(context: Context): List<VideoFolder> {
     val folderMap = mutableMapOf<String, Int>()
@@ -167,7 +163,7 @@ fun queryDeviceVideoFolders(context: Context): List<VideoFolder> {
 }
 
 /**
- * Memindai file video nyata di dalam folder yang dipilih
+ * Ambil daftar video di dalam folder tertentu
  */
 fun queryVideosInFolder(context: Context, folderName: String): List<VideoItem> {
     val list = mutableListOf<VideoItem>()
@@ -207,21 +203,6 @@ fun queryVideosInFolder(context: Context, folderName: String): List<VideoItem> {
 }
 
 /**
- * Memutar video menggunakan pemutar bawaan / MX Player di HP
- */
-fun playVideoWithPlayer(context: Context, video: VideoItem) {
-    try {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(video.contentUri, "video/*")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, "Putar video dengan"))
-    } catch (e: Exception) {
-        Toast.makeText(context, "Tidak dapat memutar video: ${e.message}", Toast.LENGTH_SHORT).show()
-    }
-}
-
-/**
  * Layar Utama MX Player
  */
 @Composable
@@ -247,10 +228,15 @@ fun MxPlayerFolderScreen(
     var videoFolders by remember { mutableStateOf<List<VideoFolder>>(emptyList()) }
     var selectedFolder by remember { mutableStateOf<VideoFolder?>(null) }
     var videosInFolder by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var playingVideo by remember { mutableStateOf<VideoItem?>(null) }
 
-    // Tangani tombol Back HP: jika sedang di dalam folder, kembali ke daftar folder
-    BackHandler(enabled = selectedFolder != null) {
-        selectedFolder = null
+    // Navigasi Back tombol HP
+    BackHandler(enabled = playingVideo != null || selectedFolder != null) {
+        if (playingVideo != null) {
+            playingVideo = null
+        } else {
+            selectedFolder = null
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -270,7 +256,6 @@ fun MxPlayerFolderScreen(
         }
     }
 
-    // Ambil video saat folder dipilih
     LaunchedEffect(selectedFolder) {
         val folder = selectedFolder
         if (folder != null) {
@@ -284,7 +269,6 @@ fun MxPlayerFolderScreen(
     var selectedChip by remember { mutableStateOf<String?>(null) }
     var showMenu by remember { mutableStateOf(false) }
 
-    // Palet warna
     val backgroundColor = if (isDark) Color(0xFF121418) else Color.White
     val topBarColor = if (isDark) Color(0xFF1E222A) else Color(0xFFEFEFEF)
     val titleTextColor = if (isDark) Color(0xFFF1F5F9) else Color(0xFF1A1D20)
@@ -296,13 +280,22 @@ fun MxPlayerFolderScreen(
     val folderBodyColor = if (isDark) Color(0xFF475569) else Color(0xFFDDE5ED)
     val iconButtonColor = if (isDark) Color(0xFFE2E8F0) else Color(0xFF212529)
 
+    // JIKA SEDANG MEMUTAR VIDEO: Tampilkan Layar Pemutar Video Internal Bawaan
+    val activeVideo = playingVideo
+    if (activeVideo != null) {
+        InternalVideoPlayerScreen(
+            video = activeVideo,
+            onBack = { playingVideo = null }
+        )
+        return
+    }
+
     val currentFolder = selectedFolder
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
             if (currentFolder == null) {
-                // TopBar Halaman Utama Folder (Judul tidak terpotong)
                 MainTopBar(
                     isDark = isDark,
                     containerColor = topBarColor,
@@ -322,12 +315,11 @@ fun MxPlayerFolderScreen(
                         showMenu = false
                         if (actionName == "Refresh") {
                             videoFolders = queryDeviceVideoFolders(context)
-                            Toast.makeText(context, "Daftar folder dimuat ulang", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Daftar folder diperbarui", Toast.LENGTH_SHORT).show()
                         }
                     }
                 )
             } else {
-                // TopBar Saat Masuk ke Dalam Folder
                 FolderDetailTopBar(
                     folderName = currentFolder.name,
                     videoCount = videosInFolder.size,
@@ -346,7 +338,7 @@ fun MxPlayerFolderScreen(
                 .background(backgroundColor)
         ) {
             if (currentFolder != null) {
-                // --- TAMPILAN 1: DAFTAR VIDEO DI DALAM FOLDER ---
+                // Tampilan Daftar Video di Dalam Folder
                 if (videosInFolder.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(text = "Tidak ada video di folder ini", color = subtitleTextColor)
@@ -361,13 +353,16 @@ fun MxPlayerFolderScreen(
                                 video = video,
                                 titleColor = titleTextColor,
                                 subtitleColor = subtitleTextColor,
-                                onClick = { playVideoWithPlayer(context, video) }
+                                onClick = {
+                                    // Buka pemutar video internal langsung!
+                                    playingVideo = video
+                                }
                             )
                         }
                     }
                 }
             } else {
-                // --- TAMPILAN 2: DAFTAR FOLDER UTAMA ---
+                // Tampilan Daftar Folder Utama
                 if (isSearching) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -469,7 +464,86 @@ fun MxPlayerFolderScreen(
 }
 
 /**
- * TopBar Halaman Utama (Disesuaikan agar teks "Folders" tidak terpotong)
+ * Layar Pemutar Video Internal di Dalam Aplikasi (Tanpa Butuh Aplikasi Lain)
+ */
+@Composable
+fun InternalVideoPlayerScreen(
+    video: VideoItem,
+    onBack: () -> Unit
+) {
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            videoViewRef?.stopPlayback()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        // Pemutar Video Native Android
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    videoViewRef = this
+                    val controller = MediaController(ctx)
+                    controller.setAnchorView(this)
+                    setMediaController(controller)
+                    setVideoURI(video.contentUri)
+                    setOnPreparedListener { mp ->
+                        mp.start()
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        Toast.makeText(ctx, "Gagal memutar video", Toast.LENGTH_SHORT).show()
+                        true
+                    }
+                }
+            }
+        )
+
+        // Bilah Header Atas Pemutar Video (Tombol Kembali & Judul)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 40.dp, start = 16.dp, end = 16.dp)
+                .align(Alignment.TopStart),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            IconButton(
+                onClick = {
+                    videoViewRef?.stopPlayback()
+                    onBack()
+                },
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.6f))
+            ) {
+                Text(text = "←", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Text(
+                text = video.title,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+/**
+ * TopBar Halaman Utama
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -492,7 +566,7 @@ fun MainTopBar(
             Text(
                 text = "Folders",
                 fontWeight = FontWeight.Bold,
-                fontSize = 19.sp,
+                fontSize = 18.sp,
                 color = titleColor,
                 maxLines = 1
             )
@@ -526,7 +600,7 @@ fun MainTopBar(
 }
 
 /**
- * TopBar Saat Melihat Daftar Video di Dalam Folder
+ * TopBar Detail Folder (Rapi tanpa tumpang tindih)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -540,11 +614,11 @@ fun FolderDetailTopBar(
 ) {
     TopAppBar(
         title = {
-            Column {
+            Column(verticalArrangement = Arrangement.Center) {
                 Text(
                     text = folderName,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
+                    fontSize = 16.sp,
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -566,7 +640,7 @@ fun FolderDetailTopBar(
 }
 
 /**
- * Komponen Baris Item Video Asli di HP
+ * Baris Item Video Asli di HP
  */
 @Composable
 fun VideoRowItem(
@@ -583,7 +657,6 @@ fun VideoRowItem(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Thumbnail Placeholder Kotak dengan Badge Durasi
         Box(
             modifier = Modifier
                 .size(width = 72.dp, height = 48.dp)
@@ -593,7 +666,6 @@ fun VideoRowItem(
         ) {
             Text(text = "▶", fontSize = 18.sp, color = Color.White)
 
-            // Durasi di pojok kanan bawah
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -612,7 +684,6 @@ fun VideoRowItem(
 
         Spacer(modifier = Modifier.width(14.dp))
 
-        // Info Judul dan Ukuran Video
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -635,7 +706,7 @@ fun VideoRowItem(
 }
 
 /**
- * Baris Kategori Chips
+ * Kategori Chips
  */
 @Composable
 fun CategoryChipsSection(
