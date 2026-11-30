@@ -18,9 +18,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import android.graphics.Bitmap
+import android.util.Size
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -73,7 +76,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -92,7 +97,9 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.example.simoeror.ui.theme.SimoerorTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 
@@ -910,6 +917,75 @@ fun FolderDetailTopBar(
     )
 }
 
+/**
+ * Komponen Thumbnail Video Asli dari HP
+ */
+@Composable
+fun VideoThumbnail(
+    video: VideoItem,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var thumbnailBitmap by remember(video.id) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(video.id) {
+        withContext(Dispatchers.IO) {
+            val bmp = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    context.contentResolver.loadThumbnail(video.contentUri, Size(240, 160), null)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaStore.Video.Thumbnails.getThumbnail(
+                        context.contentResolver,
+                        video.id,
+                        MediaStore.Video.Thumbnails.MINI_KIND,
+                        null
+                    )
+                }
+            } catch (_: Exception) {
+                null
+            }
+            thumbnailBitmap = bmp
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(width = 86.dp, height = 56.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF262C38)),
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = thumbnailBitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(text = "▶", fontSize = 18.sp, color = Color.White.copy(alpha = 0.5f))
+        }
+
+        // Durasi di pojok kanan bawah
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(3.dp)
+                .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(3.dp))
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = formatDuration(video.duration),
+                fontSize = 9.sp,
+                color = Color.White,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
 @Composable
 fun VideoRowItem(
     video: VideoItem,
@@ -922,33 +998,11 @@ fun VideoRowItem(
         modifier = modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(width = 72.dp, height = 48.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFF262C38)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(text = "▶", fontSize = 18.sp, color = Color.White)
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(2.dp)
-                    .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(2.dp))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
-            ) {
-                Text(
-                    text = formatDuration(video.duration),
-                    fontSize = 9.sp,
-                    color = Color.White,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
+        // Thumbnail Cuplikan Video Asli
+        VideoThumbnail(video = video)
 
         Spacer(modifier = Modifier.width(14.dp))
 
