@@ -1,14 +1,16 @@
 package com.example.simoeror
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
-import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
@@ -17,8 +19,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +55,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -56,6 +64,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,16 +74,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.simoeror.ui.theme.SimoerorTheme
+import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,9 +110,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/**
- * Model Data Folder
- */
 data class VideoFolder(
     val id: String,
     val name: String,
@@ -101,9 +117,6 @@ data class VideoFolder(
     val badgeCount: Int? = null
 )
 
-/**
- * Model Data Video
- */
 data class VideoItem(
     val id: Long,
     val title: String,
@@ -113,7 +126,7 @@ data class VideoItem(
 )
 
 fun formatDuration(ms: Long): String {
-    val totalSeconds = ms / 1000
+    val totalSeconds = (ms / 1000).coerceAtLeast(0)
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return String.format(Locale.US, "%02d:%02d", minutes, seconds)
@@ -124,9 +137,6 @@ fun formatFileSize(bytes: Long): String {
     return String.format(Locale.US, "%.1f MB", mb)
 }
 
-/**
- * Ambil daftar folder video dari HP
- */
 fun queryDeviceVideoFolders(context: Context): List<VideoFolder> {
     val folderMap = mutableMapOf<String, Int>()
     val projection = arrayOf(
@@ -162,9 +172,6 @@ fun queryDeviceVideoFolders(context: Context): List<VideoFolder> {
     }
 }
 
-/**
- * Ambil daftar video di dalam folder tertentu
- */
 fun queryVideosInFolder(context: Context, folderName: String): List<VideoItem> {
     val list = mutableListOf<VideoItem>()
     val projection = arrayOf(
@@ -230,7 +237,6 @@ fun MxPlayerFolderScreen(
     var videosInFolder by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var playingVideo by remember { mutableStateOf<VideoItem?>(null) }
 
-    // Navigasi Back tombol HP
     BackHandler(enabled = playingVideo != null || selectedFolder != null) {
         if (playingVideo != null) {
             playingVideo = null
@@ -280,10 +286,10 @@ fun MxPlayerFolderScreen(
     val folderBodyColor = if (isDark) Color(0xFF475569) else Color(0xFFDDE5ED)
     val iconButtonColor = if (isDark) Color(0xFFE2E8F0) else Color(0xFF212529)
 
-    // JIKA SEDANG MEMUTAR VIDEO: Tampilkan Layar Pemutar Video Internal Bawaan
+    // JIKA MEMUTAR VIDEO: Masuk ke Pemutar Video Canggih (Landscape & Gestures)
     val activeVideo = playingVideo
     if (activeVideo != null) {
-        InternalVideoPlayerScreen(
+        AdvancedVideoPlayerScreen(
             video = activeVideo,
             onBack = { playingVideo = null }
         )
@@ -338,7 +344,6 @@ fun MxPlayerFolderScreen(
                 .background(backgroundColor)
         ) {
             if (currentFolder != null) {
-                // Tampilan Daftar Video di Dalam Folder
                 if (videosInFolder.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(text = "Tidak ada video di folder ini", color = subtitleTextColor)
@@ -353,16 +358,12 @@ fun MxPlayerFolderScreen(
                                 video = video,
                                 titleColor = titleTextColor,
                                 subtitleColor = subtitleTextColor,
-                                onClick = {
-                                    // Buka pemutar video internal langsung!
-                                    playingVideo = video
-                                }
+                                onClick = { playingVideo = video }
                             )
                         }
                     }
                 }
             } else {
-                // Tampilan Daftar Folder Utama
                 if (isSearching) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -464,18 +465,97 @@ fun MxPlayerFolderScreen(
 }
 
 /**
- * Layar Pemutar Video Internal di Dalam Aplikasi (Tanpa Butuh Aplikasi Lain)
+ * Mode Gestur yang Sedang Digunakan Pengguna
+ */
+enum class GestureMode {
+    NONE, BRIGHTNESS, VOLUME, SEEK
+}
+
+/**
+ * Layar Pemutar Video Canggih:
+ * 1. Otomatis Landscape saat dibuka & Continue dari menit terakhir tonton
+ * 2. Gesture Scroll Vertikal Kiri: Kecerahan Layar (Brightness)
+ * 3. Gesture Scroll Vertikal Kanan: Volume Suara
+ * 4. Gesture Scroll Horizontal: Fast-Forward / Rewind (Percepat / Mundur Video)
  */
 @Composable
-fun InternalVideoPlayerScreen(
+fun AdvancedVideoPlayerScreen(
     video: VideoItem,
     onBack: () -> Unit
 ) {
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
 
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var totalDurationMs by remember { mutableLongStateOf(video.duration.coerceAtLeast(1L)) }
+
+    // State Kontrol Tampilan (Overlay kontrol auto-hide)
+    var showControls by remember { mutableStateOf(true) }
+
+    // State Gestur
+    var gestureMode by remember { mutableStateOf(GestureMode.NONE) }
+    var gestureOverlayIcon by remember { mutableStateOf("") }
+    var gestureOverlayText by remember { mutableStateOf("") }
+    var showGestureOverlay by remember { mutableStateOf(false) }
+
+    // Ukuran layar untuk kalkulasi rasio geser
+    var screenSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // Variabel kalkulasi gestur
+    var startDragX by remember { mutableFloatStateOf(0f) }
+    var startDragY by remember { mutableFloatStateOf(0f) }
+    var initialBrightness by remember { mutableFloatStateOf(0.5f) }
+    var initialVolume by remember { mutableIntStateOf(0) }
+    var initialSeekPosition by remember { mutableLongStateOf(0L) }
+    var targetSeekPosition by remember { mutableLongStateOf(0L) }
+
+    val prefs = remember { context.getSharedPreferences("video_resume_cache", Context.MODE_PRIVATE) }
+
+    // 1. ROTASI OTOMATIS KE LANDSCAPE & LAYAR PENUH IMMERSIVE
     DisposableEffect(Unit) {
+        val originalOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+
+        val window = activity?.window
+        val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insetsController?.hide(WindowInsetsCompat.Type.systemBars())
+
         onDispose {
+            // Simpan posisi terakhir saat video ditutup
+            val lastPos = videoViewRef?.currentPosition ?: 0
+            if (lastPos > 1000) {
+                prefs.edit().putLong("resume_${video.id}", lastPos.toLong()).apply()
+            }
             videoViewRef?.stopPlayback()
+
+            // Kembalikan orientasi dan bilah sistem
+            activity?.requestedOrientation = originalOrientation
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // Auto-hide kontrol setelah 4 detik
+    LaunchedEffect(showControls) {
+        if (showControls) {
+            delay(4000)
+            showControls = false
+        }
+    }
+
+    // Update progress seekbar secara berkala
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) {
+            val vv = videoViewRef
+            if (vv != null && vv.isPlaying) {
+                currentPosMs = vv.currentPosition.toLong()
+                if (vv.duration > 0) totalDurationMs = vv.duration.toLong()
+            }
+            delay(500)
         }
     }
 
@@ -483,6 +563,106 @@ fun InternalVideoPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged { screenSize = it }
+            // SISTEM GESTUR MX PLAYER (SCROLL KIRI, KANAN, DAN SAMPING)
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        startDragX = offset.x
+                        startDragY = offset.y
+                        gestureMode = GestureMode.NONE
+
+                        // Ambil kecerahan awal
+                        val curBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+                        initialBrightness = if (curBrightness < 0f) 0.5f else curBrightness
+
+                        // Ambil volume awal
+                        initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+
+                        // Ambil posisi video awal
+                        val currentMs = videoViewRef?.currentPosition?.toLong() ?: 0L
+                        initialSeekPosition = currentMs
+                        targetSeekPosition = currentMs
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val totalDx = change.position.x - startDragX
+                        val totalDy = change.position.y - startDragY
+
+                        if (gestureMode == GestureMode.NONE) {
+                            if (abs(totalDx) > abs(totalDy) && abs(totalDx) > 30f) {
+                                // Geser ke samping: Mempercepat / Memundurkan video
+                                gestureMode = GestureMode.SEEK
+                            } else if (abs(totalDy) > 30f) {
+                                val halfWidth = if (screenSize.width > 0) screenSize.width / 2f else 500f
+                                gestureMode = if (startDragX < halfWidth) {
+                                    // Sisi Kiri: Atur Kecerahan
+                                    GestureMode.BRIGHTNESS
+                                } else {
+                                    // Sisi Kanan: Atur Volume
+                                    GestureMode.VOLUME
+                                }
+                            }
+                        }
+
+                        val h = if (screenSize.height > 0) screenSize.height.toFloat() else 1000f
+                        val w = if (screenSize.width > 0) screenSize.width.toFloat() else 1800f
+
+                        when (gestureMode) {
+                            GestureMode.BRIGHTNESS -> {
+                                // Geser atas = terang, bawah = gelap
+                                val delta = -totalDy / h
+                                val newBrightness = (initialBrightness + delta).coerceIn(0.01f, 1.0f)
+                                activity?.let { act ->
+                                    val lp = act.window.attributes
+                                    lp.screenBrightness = newBrightness
+                                    act.window.attributes = lp
+                                }
+                                gestureOverlayIcon = "☀️"
+                                gestureOverlayText = "${(newBrightness * 100).toInt()}%"
+                                showGestureOverlay = true
+                            }
+                            GestureMode.VOLUME -> {
+                                // Geser atas = keras, bawah = pelan
+                                val delta = (-totalDy / h) * maxVolume
+                                val newVol = (initialVolume + delta.toInt()).coerceIn(0, maxVolume)
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
+                                gestureOverlayIcon = if (newVol == 0) "🔇" else "🔊"
+                                gestureOverlayText = "$newVol / $maxVolume"
+                                showGestureOverlay = true
+                            }
+                            GestureMode.SEEK -> {
+                                // Geser kanan = maju, kiri = mundur (skala 90 detik per layar)
+                                val seekDeltaMs = ((totalDx / w) * 90_000L).toLong()
+                                val newTargetMs = (initialSeekPosition + seekDeltaMs).coerceIn(0L, totalDurationMs)
+                                targetSeekPosition = newTargetMs
+
+                                val diffMs = newTargetMs - initialSeekPosition
+                                val sign = if (diffMs >= 0) "+" else "-"
+                                gestureOverlayIcon = if (diffMs >= 0) "⏩" else "⏪"
+                                gestureOverlayText = "$sign${formatDuration(abs(diffMs))}  (${formatDuration(newTargetMs)} / ${formatDuration(totalDurationMs)})"
+                                showGestureOverlay = true
+                            }
+                            GestureMode.NONE -> {}
+                        }
+                    },
+                    onDragEnd = {
+                        if (gestureMode == GestureMode.SEEK) {
+                            videoViewRef?.seekTo(targetSeekPosition.toInt())
+                            currentPosMs = targetSeekPosition
+                        }
+                        gestureMode = GestureMode.NONE
+                        showGestureOverlay = false
+                    },
+                    onDragCancel = {
+                        gestureMode = GestureMode.NONE
+                        showGestureOverlay = false
+                    }
+                )
+            }
+            .clickable {
+                showControls = !showControls
+            }
     ) {
         // Pemutar Video Native Android
         AndroidView(
@@ -490,54 +670,168 @@ fun InternalVideoPlayerScreen(
             factory = { ctx ->
                 VideoView(ctx).apply {
                     videoViewRef = this
-                    val controller = MediaController(ctx)
-                    controller.setAnchorView(this)
-                    setMediaController(controller)
                     setVideoURI(video.contentUri)
+
                     setOnPreparedListener { mp ->
+                        totalDurationMs = mp.duration.toLong()
+
+                        // 1. FITUR CONTINUE: Lanjutkan ke menit terakhir jika pernah ditonton
+                        val savedLastPos = prefs.getLong("resume_${video.id}", 0L)
+                        if (savedLastPos > 3000L && savedLastPos < totalDurationMs - 5000L) {
+                            seekTo(savedLastPos.toInt())
+                            currentPosMs = savedLastPos
+                            Toast.makeText(ctx, "Melanjutkan dari ${formatDuration(savedLastPos)}", Toast.LENGTH_SHORT).show()
+                        }
+
                         mp.start()
+                        isPlaying = true
                     }
-                    setOnErrorListener { _, _, _ ->
-                        Toast.makeText(ctx, "Gagal memutar video", Toast.LENGTH_SHORT).show()
-                        true
+
+                    setOnCompletionListener {
+                        isPlaying = false
+                        prefs.edit().remove("resume_${video.id}").apply()
                     }
                 }
             }
         )
 
-        // Bilah Header Atas Pemutar Video (Tombol Kembali & Judul)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 40.dp, start = 16.dp, end = 16.dp)
-                .align(Alignment.TopStart),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        // INDIKATOR OVERLAY GESTUR (MUNCUL SAAT DI-SCROLL)
+        AnimatedVisibility(
+            visible = showGestureOverlay,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
         ) {
-            IconButton(
-                onClick = {
-                    videoViewRef?.stopPlayback()
-                    onBack()
-                },
+            Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.6f))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.75f))
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text(text = "←", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(text = gestureOverlayIcon, fontSize = 36.sp)
+                    Text(
+                        text = gestureOverlayText,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
+        }
 
-            Text(
-                text = video.title,
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            )
+        // KONTROL PEMUTAR VIDEO (HEADER ATAS & BAR BAWAH)
+        AnimatedVisibility(
+            visible = showControls,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Header Atas (Tombol Kembali & Judul)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopStart)
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            val lastPos = videoViewRef?.currentPosition ?: 0
+                            if (lastPos > 1000) {
+                                prefs.edit().putLong("resume_${video.id}", lastPos.toLong()).apply()
+                            }
+                            onBack()
+                        }
+                    ) {
+                        Text(text = "←", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Text(
+                        text = video.title,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Tombol Play / Pause di Tengah Layar
+                IconButton(
+                    onClick = {
+                        val vv = videoViewRef ?: return@IconButton
+                        if (vv.isPlaying) {
+                            vv.pause()
+                            isPlaying = false
+                        } else {
+                            vv.start()
+                            isPlaying = true
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = if (isPlaying) "⏸" else "▶",
+                        color = Color.White,
+                        fontSize = 28.sp
+                    )
+                }
+
+                // Bar Kontrol Bawah (Durasi & Slider Seekbar)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(Color.Black.copy(alpha = 0.7f))
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = formatDuration(currentPosMs),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = formatDuration(totalDurationMs),
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    Slider(
+                        value = if (totalDurationMs > 0) currentPosMs.toFloat() / totalDurationMs else 0f,
+                        onValueChange = { ratio ->
+                            val targetMs = (ratio * totalDurationMs).toLong()
+                            currentPosMs = targetMs
+                            videoViewRef?.seekTo(targetMs.toInt())
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFF3B82F6),
+                            activeTrackColor = Color(0xFF3B82F6),
+                            inactiveTrackColor = Color.Gray.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
         }
     }
 }
@@ -600,7 +894,7 @@ fun MainTopBar(
 }
 
 /**
- * TopBar Detail Folder (Rapi tanpa tumpang tindih)
+ * TopBar Detail Folder
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
