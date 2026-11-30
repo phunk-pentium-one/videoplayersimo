@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -88,6 +87,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import com.example.simoeror.ui.theme.SimoerorTheme
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -209,9 +212,6 @@ fun queryVideosInFolder(context: Context, folderName: String): List<VideoItem> {
     return list
 }
 
-/**
- * Layar Utama MX Player
- */
 @Composable
 fun MxPlayerFolderScreen(
     modifier: Modifier = Modifier,
@@ -286,10 +286,10 @@ fun MxPlayerFolderScreen(
     val folderBodyColor = if (isDark) Color(0xFF475569) else Color(0xFFDDE5ED)
     val iconButtonColor = if (isDark) Color(0xFFE2E8F0) else Color(0xFF212529)
 
-    // JIKA MEMUTAR VIDEO: Masuk ke Pemutar Video Canggih (Landscape & Gestures)
+    // JIKA MEMUTAR VIDEO: Jalankan Pemutar Video Canggih ExoPlayer
     val activeVideo = playingVideo
     if (activeVideo != null) {
-        AdvancedVideoPlayerScreen(
+        ExoVideoPlayerScreen(
             video = activeVideo,
             onBack = { playingVideo = null }
         )
@@ -464,22 +464,15 @@ fun MxPlayerFolderScreen(
     }
 }
 
-/**
- * Mode Gestur yang Sedang Digunakan Pengguna
- */
 enum class GestureMode {
     NONE, BRIGHTNESS, VOLUME, SEEK
 }
 
 /**
- * Layar Pemutar Video Canggih:
- * 1. Otomatis Landscape saat dibuka & Continue dari menit terakhir tonton
- * 2. Gesture Scroll Vertikal Kiri: Kecerahan Layar (Brightness)
- * 3. Gesture Scroll Vertikal Kanan: Volume Suara
- * 4. Gesture Scroll Horizontal: Fast-Forward / Rewind (Percepat / Mundur Video)
+ * Pemutar Video Canggih Menggunakan ExoPlayer (Mendukung MKV, MP4, Anime 10-bit, Gestur MX Player)
  */
 @Composable
-fun AdvancedVideoPlayerScreen(
+fun ExoVideoPlayerScreen(
     video: VideoItem,
     onBack: () -> Unit
 ) {
@@ -488,24 +481,21 @@ fun AdvancedVideoPlayerScreen(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
 
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    val prefs = remember { context.getSharedPreferences("video_resume_cache", Context.MODE_PRIVATE) }
+
     var isPlaying by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var totalDurationMs by remember { mutableLongStateOf(video.duration.coerceAtLeast(1L)) }
 
-    // State Kontrol Tampilan (Overlay kontrol auto-hide)
     var showControls by remember { mutableStateOf(true) }
 
-    // State Gestur
     var gestureMode by remember { mutableStateOf(GestureMode.NONE) }
     var gestureOverlayIcon by remember { mutableStateOf("") }
     var gestureOverlayText by remember { mutableStateOf("") }
     var showGestureOverlay by remember { mutableStateOf(false) }
 
-    // Ukuran layar untuk kalkulasi rasio geser
     var screenSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // Variabel kalkulasi gestur
     var startDragX by remember { mutableFloatStateOf(0f) }
     var startDragY by remember { mutableFloatStateOf(0f) }
     var initialBrightness by remember { mutableFloatStateOf(0.5f) }
@@ -513,9 +503,47 @@ fun AdvancedVideoPlayerScreen(
     var initialSeekPosition by remember { mutableLongStateOf(0L) }
     var targetSeekPosition by remember { mutableLongStateOf(0L) }
 
-    val prefs = remember { context.getSharedPreferences("video_resume_cache", Context.MODE_PRIVATE) }
+    // INISIALISASI EXOPLAYER (Sangat tangguh untuk semua format video)
+    val exoPlayer = remember {
+        ExoPlayer.Builder(context).build().apply {
+            val mediaItem = MediaItem.fromUri(video.contentUri)
+            setMediaItem(mediaItem)
+            prepare()
+            playWhenReady = true
 
-    // 1. ROTASI OTOMATIS KE LANDSCAPE & LAYAR PENUH IMMERSIVE
+            // Lanjutkan dari menit terakhir jika pernah ditonton
+            val savedLastPos = prefs.getLong("resume_${video.id}", 0L)
+            if (savedLastPos > 3000L) {
+                seekTo(savedLastPos)
+                Toast.makeText(context, "Melanjutkan dari ${formatDuration(savedLastPos)}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Listener ExoPlayer untuk sinkronisasi state
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    if (exoPlayer.duration > 0) totalDurationMs = exoPlayer.duration
+                } else if (state == Player.STATE_ENDED) {
+                    isPlaying = false
+                    prefs.edit().remove("resume_${video.id}").apply()
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+        }
+        exoPlayer.addListener(listener)
+
+        onDispose {
+            exoPlayer.removeListener(listener)
+        }
+    }
+
+    // Rotasi Otomatis ke Landscape & Simpan Posisi Saat Keluar
     DisposableEffect(Unit) {
         val originalOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -526,20 +554,18 @@ fun AdvancedVideoPlayerScreen(
         insetsController?.hide(WindowInsetsCompat.Type.systemBars())
 
         onDispose {
-            // Simpan posisi terakhir saat video ditutup
-            val lastPos = videoViewRef?.currentPosition ?: 0
-            if (lastPos > 1000) {
-                prefs.edit().putLong("resume_${video.id}", lastPos.toLong()).apply()
+            val lastPos = exoPlayer.currentPosition
+            if (lastPos > 1000L) {
+                prefs.edit().putLong("resume_${video.id}", lastPos).apply()
             }
-            videoViewRef?.stopPlayback()
+            exoPlayer.release()
 
-            // Kembalikan orientasi dan bilah sistem
             activity?.requestedOrientation = originalOrientation
             insetsController?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
-    // Auto-hide kontrol setelah 4 detik
+    // Auto-hide kontrol
     LaunchedEffect(showControls) {
         if (showControls) {
             delay(4000)
@@ -547,15 +573,12 @@ fun AdvancedVideoPlayerScreen(
         }
     }
 
-    // Update progress seekbar secara berkala
+    // Update waktu secara kontinu
     LaunchedEffect(isPlaying) {
         while (isPlaying) {
-            val vv = videoViewRef
-            if (vv != null && vv.isPlaying) {
-                currentPosMs = vv.currentPosition.toLong()
-                if (vv.duration > 0) totalDurationMs = vv.duration.toLong()
-            }
-            delay(500)
+            currentPosMs = exoPlayer.currentPosition
+            if (exoPlayer.duration > 0) totalDurationMs = exoPlayer.duration
+            delay(400)
         }
     }
 
@@ -564,7 +587,6 @@ fun AdvancedVideoPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .onSizeChanged { screenSize = it }
-            // SISTEM GESTUR MX PLAYER (SCROLL KIRI, KANAN, DAN SAMPING)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { offset ->
@@ -572,17 +594,13 @@ fun AdvancedVideoPlayerScreen(
                         startDragY = offset.y
                         gestureMode = GestureMode.NONE
 
-                        // Ambil kecerahan awal
                         val curBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
                         initialBrightness = if (curBrightness < 0f) 0.5f else curBrightness
 
-                        // Ambil volume awal
                         initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
 
-                        // Ambil posisi video awal
-                        val currentMs = videoViewRef?.currentPosition?.toLong() ?: 0L
-                        initialSeekPosition = currentMs
-                        targetSeekPosition = currentMs
+                        initialSeekPosition = exoPlayer.currentPosition
+                        targetSeekPosition = initialSeekPosition
                     },
                     onDrag = { change, _ ->
                         change.consume()
@@ -591,17 +609,10 @@ fun AdvancedVideoPlayerScreen(
 
                         if (gestureMode == GestureMode.NONE) {
                             if (abs(totalDx) > abs(totalDy) && abs(totalDx) > 30f) {
-                                // Geser ke samping: Mempercepat / Memundurkan video
                                 gestureMode = GestureMode.SEEK
                             } else if (abs(totalDy) > 30f) {
                                 val halfWidth = if (screenSize.width > 0) screenSize.width / 2f else 500f
-                                gestureMode = if (startDragX < halfWidth) {
-                                    // Sisi Kiri: Atur Kecerahan
-                                    GestureMode.BRIGHTNESS
-                                } else {
-                                    // Sisi Kanan: Atur Volume
-                                    GestureMode.VOLUME
-                                }
+                                gestureMode = if (startDragX < halfWidth) GestureMode.BRIGHTNESS else GestureMode.VOLUME
                             }
                         }
 
@@ -610,7 +621,6 @@ fun AdvancedVideoPlayerScreen(
 
                         when (gestureMode) {
                             GestureMode.BRIGHTNESS -> {
-                                // Geser atas = terang, bawah = gelap
                                 val delta = -totalDy / h
                                 val newBrightness = (initialBrightness + delta).coerceIn(0.01f, 1.0f)
                                 activity?.let { act ->
@@ -623,7 +633,6 @@ fun AdvancedVideoPlayerScreen(
                                 showGestureOverlay = true
                             }
                             GestureMode.VOLUME -> {
-                                // Geser atas = keras, bawah = pelan
                                 val delta = (-totalDy / h) * maxVolume
                                 val newVol = (initialVolume + delta.toInt()).coerceIn(0, maxVolume)
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
@@ -632,7 +641,6 @@ fun AdvancedVideoPlayerScreen(
                                 showGestureOverlay = true
                             }
                             GestureMode.SEEK -> {
-                                // Geser kanan = maju, kiri = mundur (skala 90 detik per layar)
                                 val seekDeltaMs = ((totalDx / w) * 90_000L).toLong()
                                 val newTargetMs = (initialSeekPosition + seekDeltaMs).coerceIn(0L, totalDurationMs)
                                 targetSeekPosition = newTargetMs
@@ -648,7 +656,7 @@ fun AdvancedVideoPlayerScreen(
                     },
                     onDragEnd = {
                         if (gestureMode == GestureMode.SEEK) {
-                            videoViewRef?.seekTo(targetSeekPosition.toInt())
+                            exoPlayer.seekTo(targetSeekPosition)
                             currentPosMs = targetSeekPosition
                         }
                         gestureMode = GestureMode.NONE
@@ -660,42 +668,20 @@ fun AdvancedVideoPlayerScreen(
                     }
                 )
             }
-            .clickable {
-                showControls = !showControls
-            }
+            .clickable { showControls = !showControls }
     ) {
-        // Pemutar Video Native Android
+        // Tampilan ExoPlayer Asli
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                VideoView(ctx).apply {
-                    videoViewRef = this
-                    setVideoURI(video.contentUri)
-
-                    setOnPreparedListener { mp ->
-                        totalDurationMs = mp.duration.toLong()
-
-                        // 1. FITUR CONTINUE: Lanjutkan ke menit terakhir jika pernah ditonton
-                        val savedLastPos = prefs.getLong("resume_${video.id}", 0L)
-                        if (savedLastPos > 3000L && savedLastPos < totalDurationMs - 5000L) {
-                            seekTo(savedLastPos.toInt())
-                            currentPosMs = savedLastPos
-                            Toast.makeText(ctx, "Melanjutkan dari ${formatDuration(savedLastPos)}", Toast.LENGTH_SHORT).show()
-                        }
-
-                        mp.start()
-                        isPlaying = true
-                    }
-
-                    setOnCompletionListener {
-                        isPlaying = false
-                        prefs.edit().remove("resume_${video.id}").apply()
-                    }
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = false // Pakai kontrol UI Jetpack Compose kita sendiri
                 }
             }
         )
 
-        // INDIKATOR OVERLAY GESTUR (MUNCUL SAAT DI-SCROLL)
+        // Indikator Gestur Overlay di Tengah
         AnimatedVisibility(
             visible = showGestureOverlay,
             enter = fadeIn(),
@@ -717,14 +703,14 @@ fun AdvancedVideoPlayerScreen(
                     Text(
                         text = gestureOverlayText,
                         color = Color.White,
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
         }
 
-        // KONTROL PEMUTAR VIDEO (HEADER ATAS & BAR BAWAH)
+        // Kontrol Pemutar Video (Header Atas, Tombol Tengah, Bar Bawah)
         AnimatedVisibility(
             visible = showControls,
             enter = fadeIn(),
@@ -732,21 +718,21 @@ fun AdvancedVideoPlayerScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Header Atas (Tombol Kembali & Judul)
+                // Header Atas
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopStart)
-                        .background(Color.Black.copy(alpha = 0.6f))
+                        .background(Color.Black.copy(alpha = 0.65f))
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     IconButton(
                         onClick = {
-                            val lastPos = videoViewRef?.currentPosition ?: 0
-                            if (lastPos > 1000) {
-                                prefs.edit().putLong("resume_${video.id}", lastPos.toLong()).apply()
+                            val lastPos = exoPlayer.currentPosition
+                            if (lastPos > 1000L) {
+                                prefs.edit().putLong("resume_${video.id}", lastPos).apply()
                             }
                             onBack()
                         }
@@ -765,16 +751,13 @@ fun AdvancedVideoPlayerScreen(
                     )
                 }
 
-                // Tombol Play / Pause di Tengah Layar
+                // Tombol Play / Pause Tengah
                 IconButton(
                     onClick = {
-                        val vv = videoViewRef ?: return@IconButton
-                        if (vv.isPlaying) {
-                            vv.pause()
-                            isPlaying = false
+                        if (exoPlayer.isPlaying) {
+                            exoPlayer.pause()
                         } else {
-                            vv.start()
-                            isPlaying = true
+                            exoPlayer.play()
                         }
                     },
                     modifier = Modifier
@@ -790,13 +773,13 @@ fun AdvancedVideoPlayerScreen(
                     )
                 }
 
-                // Bar Kontrol Bawah (Durasi & Slider Seekbar)
+                // Bar Bawah
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
                         .background(Color.Black.copy(alpha = 0.7f))
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -821,7 +804,7 @@ fun AdvancedVideoPlayerScreen(
                         onValueChange = { ratio ->
                             val targetMs = (ratio * totalDurationMs).toLong()
                             currentPosMs = targetMs
-                            videoViewRef?.seekTo(targetMs.toInt())
+                            exoPlayer.seekTo(targetMs)
                         },
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFF3B82F6),
@@ -836,9 +819,6 @@ fun AdvancedVideoPlayerScreen(
     }
 }
 
-/**
- * TopBar Halaman Utama
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainTopBar(
@@ -893,9 +873,6 @@ fun MainTopBar(
     )
 }
 
-/**
- * TopBar Detail Folder
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolderDetailTopBar(
@@ -933,9 +910,6 @@ fun FolderDetailTopBar(
     )
 }
 
-/**
- * Baris Item Video Asli di HP
- */
 @Composable
 fun VideoRowItem(
     video: VideoItem,
@@ -999,9 +973,6 @@ fun VideoRowItem(
     }
 }
 
-/**
- * Kategori Chips
- */
 @Composable
 fun CategoryChipsSection(
     selectedChip: String?,
@@ -1050,9 +1021,6 @@ fun CategoryChipsSection(
     }
 }
 
-/**
- * Baris Folder (List)
- */
 @Composable
 fun FolderRowItem(
     folder: VideoFolder,
@@ -1096,9 +1064,6 @@ fun FolderRowItem(
     }
 }
 
-/**
- * Kartu Folder (Grid)
- */
 @Composable
 fun FolderGridItem(
     folder: VideoFolder,
@@ -1147,9 +1112,6 @@ fun FolderGridItem(
     }
 }
 
-/**
- * Bentuk Ikon Folder
- */
 @Composable
 fun FolderIconWithBadge(
     badgeCount: Int?,
